@@ -210,7 +210,9 @@ const PHONE = matchMedia('(max-width: 640px)');
 function layout() {
   const phone = PHONE.matches && !state.print;
   document.body.dataset.phone = phone ? 'yes' : 'no';
-  const paged = PAGES_OK && style.page !== 'continuo' && !phone;
+  const dual = state.dual && !phone && !state.print;
+  document.body.dataset.dual = dual ? 'yes' : 'no';
+  const paged = PAGES_OK && style.page !== 'continuo' && !phone && !dual;
   document.body.dataset.paged = paged ? 'yes' : 'no';
   const [mw, mh] = PAGE_SIZES[style.page] || PAGE_SIZES.a5;
   // El zoom agranda la hoja y la letra juntas, así cada página conserva el mismo texto
@@ -220,8 +222,8 @@ function layout() {
   const print = state.print && paged;
   const fit = (desk.clientWidth - 32) / base;
   // En el teléfono, con la lista de textos abierta el escritorio está oculto (mide 0): se usa el ancho de la pantalla
-  const W = print ? mw * 96 / 25.4 : phone ? (desk.clientWidth || document.documentElement.clientWidth) : Math.round(base * (state.zoom > 1 ? state.zoom : Math.max(280 / base, Math.min(state.zoom, fit))));
-  const z = phone ? state.zoom : W / base;
+  const W = print ? mw * 96 / 25.4 : dual ? Math.floor((desk.clientWidth - 3 * 16) / 2) : phone ? (desk.clientWidth || document.documentElement.clientWidth) : Math.round(base * (state.zoom > 1 ? state.zoom : Math.max(280 / base, Math.min(state.zoom, fit))));
+  const z = phone || dual ? state.zoom : W / base;
   state.laidW = desk.clientWidth;
   const f = FONTS.find((x) => x.id === style.font) || FONTS[0];
   document.documentElement.style.setProperty('--fs', (style.size * (f.scale || 1) * z).toFixed(3) + 'px');
@@ -229,9 +231,9 @@ function layout() {
   const H = print ? mh * 96 / 25.4 : Math.round(W * mh / mw);
   const narrow = W < 520;
   const round = print ? (x) => x : Math.round;
-  const top = phone ? 20 : round(H * (narrow ? 0.06 : 0.09));
-  const bottom = phone ? 24 : round(H * (narrow ? 0.07 : 0.1));
-  const side = phone ? 22 : round(W * (narrow ? 0.07 : 0.13));
+  const top = phone ? 20 : dual ? 36 : round(H * (narrow ? 0.06 : 0.09));
+  const bottom = phone ? 24 : dual ? 36 : round(H * (narrow ? 0.07 : 0.1));
+  const side = phone ? 22 : dual ? Math.max(28, Math.round(W * 0.07)) : round(W * (narrow ? 0.07 : 0.13));
   const gap = print ? -(top + bottom) : narrow ? 24 : 40;
   const s = document.documentElement.style;
   s.setProperty('--page-w', W + 'px');
@@ -1634,7 +1636,7 @@ function fileItem(handle, path) {
   row.innerHTML = '<span class="label"></span>';
   row.querySelector('.label').textContent = handle.name.replace(/\.(md|markdown)$/i, '');
   row.title = handle.name;
-  row.addEventListener('click', () => { if (!row.held) openFile(handle, path); });
+  row.addEventListener('click', () => { if (!row.held) openInSheet(handle, path); });
   li.append(row);
   // Menú del archivo: clic derecho, el ⋯ que aparece al pasar el mouse, o dejarlo apretado en el teléfono
   const items = () => [['Eliminar archivo', () => deleteFile(handle, path), 'danger']];
@@ -1698,7 +1700,102 @@ function setTarget(handle, ul, path, row) {
 function markActive() {
   tree.querySelectorAll('.row.file').forEach((r) => {
     r.classList.toggle('active', !!state.file && r.parentElement.dataset.path === state.file.path);
+    r.classList.toggle('active2', !!state.dual && !!state.file2 && r.parentElement.dataset.path === state.file2.path);
   });
+}
+
+/* ---------- Dos hojas ---------- */
+// Dos textos lado a lado, para escribir dos cosas a la vez. La hoja de la izquierda es la de siempre
+// (con índice, versiones y corrector); la de la derecha abre otro texto y se guarda sola.
+// El texto que tocás en la lista se abre en la hoja donde estuviste escribiendo por última vez.
+state.pane = 'a';
+function openInSheet(handle, path) {
+  if (state.dual && state.pane === 'b') return openFile2(handle, path);
+  if (state.dual && state.file2 && state.file2.path === path) { toast('Ese texto ya está abierto en la otra hoja'); return; }
+  return openFile(handle, path);
+}
+
+function initEditor2() {
+  if (state.editor2) return Promise.resolve();
+  return new Promise((resolve) => {
+    state.editor2 = new Vditor('editor2', {
+      cdn: 'vendor/vditor', mode: 'ir', lang: 'es_ES', icon: 'ant', height: 'auto', value: '',
+      placeholder: 'Elegí un texto en la lista de la izquierda para abrirlo en esta hoja.',
+      toolbarConfig: { hide: true }, cache: { enable: false }, counter: { enable: false },
+      preview: { theme: { current: 'light', path: 'vendor/vditor/dist/css/content-theme' }, hljs: { style: 'github', lineNumber: false } },
+      input: onInput2,
+      after: resolve,
+    });
+  });
+}
+
+function onInput2() {
+  if (state.loading2) return;
+  state.dirty2 = true;
+  $('sheet2State').textContent = state.file2 ? 'Sin guardar' : 'Sin archivo';
+  clearTimeout(onInput2.timer);
+  if (state.file2) onInput2.timer = setTimeout(save2, 900);
+}
+
+async function save2() {
+  clearTimeout(onInput2.timer);
+  if (!state.file2 || !state.dirty2) return;
+  const text = state.editor2.getValue();
+  try {
+    $('sheet2State').textContent = 'Guardando…';
+    const w = await state.file2.handle.createWritable();
+    await w.write(text);
+    await w.close();
+    if (state.editor2.getValue() === text) { state.dirty2 = false; $('sheet2State').textContent = 'Guardado'; }
+  } catch (e) {
+    $('sheet2State').textContent = 'No se pudo guardar';
+    toast('No se pudo guardar «' + state.file2.handle.name + '»: ' + (e.message || e.name));
+  }
+}
+
+async function openFile2(handle, path) {
+  if (state.file && !state.file.single && state.file.path === path) { toast('Ese texto ya está abierto en la otra hoja'); return; }
+  await save2();
+  try {
+    const text = await (await handle.getFile()).text();
+    state.file2 = { handle, path };
+    state.loading2 = true;
+    state.editor2.setValue(text, true);
+    state.loading2 = false;
+    state.dirty2 = false;
+    $('sheet2Name').textContent = handle.name.replace(/\.(md|markdown|txt)$/i, '');
+    $('sheet2State').textContent = 'Guardado';
+    $('book2').scrollTop = 0;
+    setPref('dualFile', path);
+    markActive();
+  } catch (e) { toast('No se pudo abrir el archivo: ' + e.message); }
+}
+
+async function setDual(on) {
+  if (on && PHONE.matches) { toast('Dos hojas necesita una pantalla más ancha'); return; }
+  if (!on) await save2();
+  state.dual = on;
+  setPref('dual', on);
+  $('book2').hidden = !on;
+  $('dualBtn').setAttribute('aria-pressed', on);
+  $('dualBtn').title = on ? 'Volver a una hoja' : 'Dos hojas: escribir dos textos a la vez';
+  if (on) {
+    await initEditor2();
+    // Sin texto en la segunda hoja: el próximo que toques en la lista se abre ahí
+    if (!state.file2) {
+      const p = pref('dualFile', null);
+      const h = p && state.root ? await resolvePath(state.root, p).catch(() => null) : null;
+      if (h) await openFile2(h, p);
+      else { state.pane = 'b'; markPane(); if (state.root) { shell.classList.remove('no-side'); showTab('files'); } }
+    }
+  } else state.pane = 'a';
+  markPane();
+  markActive();
+  layout();
+}
+// La hoja donde estás escribiendo lleva una marca arriba
+function markPane() {
+  document.body.dataset.pane = state.dual ? state.pane : 'a';
 }
 
 async function mountRoot(handle) {
@@ -2219,7 +2316,7 @@ function onEditorBeforeInput(e) {
   const caret = sel.getRangeAt(0);
   const node = caret.startContainer;
   const block = (node.nodeType === 1 ? node : node.parentElement).closest('p, li, h1, h2, h3, h4, h5, h6, td, th');
-  if (!block || !editorRoot().contains(block)) return;
+  if (!block || !block.closest('pre.vditor-reset')) return;
   const pre = document.createRange();
   pre.setStart(block, 0);
   pre.setEnd(node, caret.startOffset);
@@ -2258,7 +2355,7 @@ function caretBlock() {
   if (!sel.rangeCount) return null;
   const node = sel.anchorNode;
   const block = (node.nodeType === 1 ? node : node.parentElement).closest('p');
-  return block && block.parentElement === editorRoot() ? { sel, block } : null;
+  return block && block.parentElement && block.parentElement.matches('pre.vditor-reset') ? { sel, block } : null;
 }
 
 function onEditorKeydown(e) {
@@ -2644,7 +2741,10 @@ document.addEventListener('visibilitychange', () => {
   // Al volver a la app, traer lo que haya cambiado en la otra computadora
   if (!document.hidden) syncNow();
 });
-window.addEventListener('beforeunload', (e) => { if (state.dirty) { save(); e.preventDefault(); } });
+window.addEventListener('beforeunload', (e) => {
+  if (state.dirty2) { save2(); e.preventDefault(); }
+  if (state.dirty) { save(); e.preventDefault(); }
+});
 
 /* ---------- Arranque ---------- */
 (async function start() {
@@ -2694,6 +2794,14 @@ window.addEventListener('beforeunload', (e) => { if (state.dirty) { save(); e.pr
     else t.top = desk.scrollTop;
   });
   $('editor').addEventListener('keydown', onEditorKeydown, true);
+  $('editor2').addEventListener('keydown', onEditorKeydown, true);
+  $('editor2').addEventListener('beforeinput', onEditorBeforeInput, true);
+  $('editor').addEventListener('focusin', () => { state.pane = 'a'; markPane(); });
+  $('book2').addEventListener('focusin', () => { state.pane = 'b'; markPane(); });
+  $('book2').addEventListener('pointerdown', () => { state.pane = 'b'; markPane(); });
+  $('book').addEventListener('pointerdown', () => { state.pane = 'a'; markPane(); });
+  $('dualBtn').onclick = () => setDual(!state.dual);
+  $('dualClose').onclick = () => setDual(false);
   $('source').addEventListener('keydown', (e) => {
     const ta = e.target;
     const lineStart = ta.value.lastIndexOf('\n', ta.selectionStart - 1) + 1;
@@ -2739,6 +2847,7 @@ window.addEventListener('beforeunload', (e) => { if (state.dirty) { save(); e.pr
   new ResizeObserver(() => { if (desk.clientWidth && desk.clientWidth !== state.laidW) layout(); }).observe(desk);
   document.fonts.addEventListener('loadingdone', paginate);
   await restoreRoot().catch((e) => console.warn(e));
+  if (pref('dual', false) && !PHONE.matches) setDual(true).catch((e) => console.warn(e));
   // Si se usa Drive, se deja lista la conexión con Google (así la ventanita abre enseguida al tocar)
   if ((!FS_OK || pref('rootKind', 'local') === 'drive') && navigator.onLine) loadGoogleScript().catch(() => {});
   ['openDriveBtn', 'reopenBtn'].forEach((id) => $(id).addEventListener('pointerenter', () => loadGoogleScript().catch(() => {}), { once: true }));
