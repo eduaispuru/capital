@@ -58,14 +58,27 @@ function driveSignIn() {
       saveDriveToken();
       hideDriveBar();
       resolve();
+      rememberDriveEmail();
     };
     drive.client.error_callback = (e) => reject(new Error(e && e.type === 'popup_closed' ? 'Se cerró la ventana de Google' : 'No se pudo entrar a Google'));
-    drive.client.requestAccessToken({ prompt: '' });
+    // Con la cuenta ya conocida, Google no pregunta cuál usar: la ventanita se abre y se cierra sola
+    const email = driveEmail();
+    drive.client.requestAccessToken(email ? { prompt: '', hint: email, login_hint: email } : { prompt: '' });
   })).finally(() => { drive.signingIn = null; });
   return drive.signingIn;
 }
 
 const driveConnected = () => !!drive.token && Date.now() < drive.expires;
+
+// La cuenta de Google con la que se entró, para no tener que elegirla cada vez
+const DRIVE_EMAIL_KEY = 'tinta:driveEmail';
+function driveEmail() { try { return localStorage.getItem(DRIVE_EMAIL_KEY) || ''; } catch (e) { return ''; } }
+async function rememberDriveEmail() {
+  try {
+    const r = await (await driveFetch(DRIVE_API + 'about?fields=user(emailAddress)')).json();
+    if (r.user && r.user.emailAddress) localStorage.setItem(DRIVE_EMAIL_KEY, r.user.emailAddress);
+  } catch (e) { /* no hace falta */ }
+}
 
 async function driveFetch(url, opts = {}) {
   if (!driveConnected()) { showDriveBar(); throw new DriveAuthError(); }

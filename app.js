@@ -2712,8 +2712,12 @@ $('openFolderBtn').onclick = openFolder;
 $('openDriveBtn').onclick = openDriveFolder;
 $('driveReconnect').onclick = () => driveSignIn().then(() => { if (state.dirty) save(); }).catch((e) => toast(e.message));
 // La conexión con Drive dura una hora: si falta poco, se renueva con el próximo clic
-document.addEventListener('pointerdown', () => {
-  if (state.root && state.root.drive && drive.token && drive.expires - Date.now() < 5 * 60000 && !drive.signingIn) driveSignIn().catch(() => {});
+// Se renueva con un clic (no mientras escribís, para no sacarte el cursor): cuando faltan menos de
+// 10 minutos, o si ya venció. Con el dedo vale el toque entero (el navegador solo deja abrir la
+// ventanita de Google al soltar).
+document.addEventListener('click', () => {
+  if (!state.root || !state.root.drive || drive.signingIn) return;
+  if (!drive.token || drive.expires - Date.now() < 10 * 60000) driveSignIn().then(() => { if (state.dirty) save(); }).catch(() => {});
 }, true);
 $('openFileBtn').onclick = openOneFile;
 document.addEventListener('selectionchange', () => {
